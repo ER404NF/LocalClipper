@@ -3,19 +3,27 @@
 # Needs: rust with the x86_64-pc-windows-gnu target, mingw-w64, nsis, and installer/uv.exe (from the uv PyPI wheel).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-VERSION=$(grep -m1 '"version"' desktop/src-tauri/tauri.conf.json | sed 's/.*: "\(.*\)".*/\1/')
+VERSION=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' app/version.py)
+[ -n "$VERSION" ] || { echo "no VERSION in app/version.py"; exit 1; }
+# app/version.py is the one place the version lives: copy it into the desktop app's files
+sed -i "s/\"version\": \"[^\"]*\"/\"version\": \"$VERSION\"/" desktop/src-tauri/tauri.conf.json
+sed -i "0,/^version = \".*\"/s//version = \"$VERSION\"/" desktop/src-tauri/Cargo.toml
 TARGET=x86_64-pc-windows-gnu
+if [ ! -f installer/uv.exe ]; then  # the Windows uv binary, straight from its PyPI wheel
+  tmp=$(mktemp -d) && pip download uv --platform win_amd64 --only-binary=:all: --no-deps -d "$tmp" -q
+  unzip -q -o "$tmp"/uv-*.whl -d "$tmp/x" && cp "$tmp"/x/uv-*.data/scripts/uv.exe installer/uv.exe && rm -rf "$tmp"
+fi
 echo "==> Windows app $VERSION"
 (cd desktop/src-tauri && cargo build --release --target $TARGET)
 REL=desktop/src-tauri/target/$TARGET/release
-[ -f installer/uv.exe ] || { echo "installer/uv.exe missing: pip download uv --platform win_amd64 --only-binary=:all: --no-deps, unzip, copy uv.exe"; exit 1; }
 
 STAGE=dist/stage
 rm -rf "$STAGE" && mkdir -p "$STAGE/tools" "$STAGE/installer"
 # app code (what git tracks, minus things Windows doesn't use)
-git ls-files -co --exclude-standard \
-  | grep -v -E '^(\.github/|setup\.sh|run\.sh|installer/(build_installer\.sh|clipperlocal\.nsi|uv\.exe)|italy-box/(proxy/|italybox\.nsi)|desktop/src-tauri/(icons|capabilities|Cargo\.|build\.rs|gen/))' \
+git ls-files \
+  | grep -v -E '^(\.github/|\.gitignore|setup\.sh|run\.sh|installer/(build_installer\.sh|clipperlocal\.nsi|uv\.exe|app\.gitignore)|italy-box/(proxy/|italybox\.nsi)|desktop/src-tauri/(icons|capabilities|Cargo\.|build\.rs|gen/))' \
   | while read -r f; do [ -f "$f" ] && mkdir -p "$STAGE/$(dirname "$f")" && cp "$f" "$STAGE/$f"; done
+cp installer/app.gitignore "$STAGE/.gitignore"   # keeps data, videos and tools out of the app's own version history
 cp "$REL/clipperlocal.exe" "$STAGE/ClipperLocal.exe"
 cp "$REL/WebView2Loader.dll" "$STAGE/WebView2Loader.dll"
 cp installer/uv.exe "$STAGE/tools/uv.exe"

@@ -1,0 +1,63 @@
+# Builds ClipperLocal-Setup.exe and ItalyBox-Setup.exe and publishes them as a GitHub Release.
+# To release: set VERSION in app/version.py, commit, then push a tag with the same number:
+#   git tag v0.5.0 && git push origin v0.5.0
+# Your brother then downloads the installer from https://github.com/ER404NF/LocalClipper/releases/latest
+# (and the app shows an "Update" button when a newer release exists).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+
+jobs:
+  installers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the tag matches app/version.py
+        if: github.ref_type == 'tag'
+        run: |
+          V=$(sed -n 's/^VERSION = "\(.*\)"/\1/p' app/version.py)
+          if [ "v$V" != "${GITHUB_REF_NAME}" ]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} but app/version.py says $V. Set VERSION = \"${GITHUB_REF_NAME#v}\" and tag again."
+            exit 1
+          fi
+
+      - name: Tools (Windows cross-compiler, NSIS)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 nsis
+          rustup target add x86_64-pc-windows-gnu
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            desktop/src-tauri
+            italy-box/proxy
+
+      - name: Build the installers
+        run: bash installer/build_installer.sh
+
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_type == 'tag' && github.ref_name || format('v{0}-test', github.run_number) }}
+          name: ClipperLocal ${{ github.ref_name }}
+          prerelease: ${{ github.ref_type != 'tag' }}
+          make_latest: ${{ github.ref_type == 'tag' }}
+          generate_release_notes: true
+          body: |
+            **Install or update:** download **ClipperLocal-Setup.exe** below and run it. Clips, accounts and settings are kept.
+            If Windows says "Windows protected your PC": *More info → Run anyway*.
+            **ItalyBox-Setup.exe** is only for the Italy box laptop.
+          files: |
+            dist/ClipperLocal-Setup.exe
+            dist/ItalyBox-Setup.exe

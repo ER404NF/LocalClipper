@@ -2,12 +2,15 @@
 Run: python -m app.server   ->  http://127.0.0.1:8765"""
 import json
 import os
+import re
 import subprocess
 import shutil
 import sys
 import threading
 import time
 import webbrowser
+
+import requests
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
@@ -53,6 +56,7 @@ def status():
             "ffmpeg": bool(shutil.which("ffmpeg")), "ollama": llm.available(cfg), "model": cfg["team"]["model"],
             "coding_model": cfg["team"].get("coding_model") or cfg["team"]["model"],
             "preview": os.environ.get("CLIPPERLOCAL_PREVIEW") == "1", "git": codecrew.git_ok(),
+            "version": __import__("app.version", fromlist=["VERSION"]).VERSION,
             "twitch": bool(tw.get("client_id") and tw.get("client_secret")),
             "monetization_mode": bool((cfg.get("clipping") or {}).get("monetization_mode")),
             "layout": (cfg.get("render") or {}).get("layout", "blur"), "queue": pipeline.queue_size(),
@@ -698,6 +702,54 @@ def restart():
     subprocess.Popen([sys.executable, "-m", "app.server", *args], cwd=config.ROOT, env={**os.environ, "CLIPPERLOCAL_WAIT_PORT": "1"})
     threading.Timer(0.6, lambda: os._exit(0)).start()
     return {"ok": True}
+
+
+_UPDATE = {"at": 0.0, "data": None}
+
+
+def _vtuple(v: str) -> tuple:
+    return tuple(int(x) for x in re.findall(r"\d+", v)[:3]) or (0,)
+
+
+@app.get("/api/update")
+def update_check():
+    """Is a newer ClipperLocal on GitHub? (checked at most once an hour)"""
+    from . import version
+    if _UPDATE["data"] and time.time() - _UPDATE["at"] < 3600:
+        return _UPDATE["data"]
+    out = {"current": version.VERSION, "latest": version.VERSION, "newer": False,
+           "page": f"https://github.com/{version.REPO}/releases/latest"}
+    try:
+        r = requests.get(f"https://api.github.com/repos/{version.REPO}/releases/latest", timeout=8,
+                         headers={"Accept": "application/vnd.github+json", "User-Agent": "ClipperLocal"})
+        if r.ok:
+            rel = r.json()
+            latest = (rel.get("tag_name") or "").lstrip("vV")
+            asset = next((a["browser_download_url"] for a in rel.get("assets", []) if a["name"] == "ClipperLocal-Setup.exe"), None)
+            out.update(latest=latest or version.VERSION, newer=bool(latest) and _vtuple(latest) > _vtuple(version.VERSION),
+                       page=rel.get("html_url") or out["page"], installer=asset, notes=(rel.get("body") or "")[:600])
+    except Exception as e:
+        out["error"] = str(e)[:120]
+    _UPDATE.update(at=time.time(), data=out)
+    return out
+
+
+@app.get("/recover", response_class=HTMLResponse)
+def recover_page():
+    from . import recovery
+    return recovery.page()
+
+
+@app.post("/api/recovery/ok")
+def recovery_ok():
+    from . import recovery
+    return recovery.confirm_ok()
+
+
+@app.post("/api/recovery/undo-last")
+def recovery_undo_last():
+    from . import recovery
+    return recovery.undo_last_change()
 
 
 @app.post("/api/shutdown")

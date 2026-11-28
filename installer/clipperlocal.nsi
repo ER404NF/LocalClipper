@@ -113,6 +113,7 @@ Section "ClipperLocal" SecMain
   CreateShortcut "$DESKTOP\ClipperLocal.lnk" "$INSTDIR\ClipperLocal.exe" "" "$INSTDIR\ClipperLocal.exe"
   CreateDirectory "$SMPROGRAMS\ClipperLocal"
   CreateShortcut "$SMPROGRAMS\ClipperLocal\ClipperLocal.lnk" "$INSTDIR\ClipperLocal.exe"
+  CreateShortcut "$SMPROGRAMS\ClipperLocal\ClipperLocal (safe mode).lnk" "$INSTDIR\ClipperLocal.exe" "--recover"
   CreateShortcut "$SMPROGRAMS\ClipperLocal\Repair or update ClipperLocal.lnk" "$EXEPATH"
   CreateShortcut "$SMPROGRAMS\ClipperLocal\Uninstall ClipperLocal.lnk" "$INSTDIR\Uninstall ClipperLocal.exe"
 

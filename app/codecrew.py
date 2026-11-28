@@ -33,10 +33,18 @@ def _git(*args, cwd=ROOT, check=True) -> str:
     return p.stdout
 
 
+# The safety net itself: the crew can read these but never change them, so a bad change can always be undone.
+PROTECTED = ("app/codecrew.py", "app/recovery.py", "app/winenv.py", "app/version.py", "app/config.py", "app/db.py")
+
+
 def _ok_path(path: str) -> str:
-    p = path.replace("\\", "/").lstrip("./")
+    p = path.replace("\\", "/").strip()
+    while p.startswith("./") or p.startswith("/"):
+        p = p[1:] if p.startswith("/") else p[2:]
     if ".." in p.split("/") or not p.startswith(ALLOWED):
         raise PermissionError(f"The coding crew can only change {', '.join(ALLOWED)} (asked for {path})")
+    if p in PROTECTED:
+        raise PermissionError(f"{p} is part of the safety system (undo, recovery, settings) and can't be changed by the crew")
     return p
 
 
@@ -254,8 +262,14 @@ exact existing lines to replace (copy them exactly, enough to be unique)
 new lines
 >>>>>>> REPLACE
 
-For a NEW file, leave SEARCH empty. Several blocks per file are fine. Only edit files under app/ or desktop/ui/.
-Match the existing code style. Don't remove features. Keep the app's look (ink/paper/accent)."""
+Rules:
+- Change ONLY the lines that need changing. Use several small blocks rather than one big one.
+- Never rewrite or shorten an existing file. An empty SEARCH is only for creating a NEW file.
+- SEARCH must be copied character for character from the file shown, and match exactly once.
+- Only edit files under app/ or desktop/ui/. Never touch app/codecrew.py, app/recovery.py, app/winenv.py, app/version.py,
+  app/config.py or app/db.py (the safety system).
+- If a screen file imports something, keep that export. Match the existing code style. Don't remove features.
+  Keep the app's look (ink/paper/accent)."""
 
 BLOCK = re.compile(r"FILE:\s*(\S+)\s*\n<<<<<<< SEARCH\n(.*?)\n?=======\n(.*?)\n?>>>>>>> REPLACE", re.S)
 
@@ -270,14 +284,19 @@ def _apply_blocks(text: str, wt: Path) -> tuple[list[str], list[str]]:
             continue
         f = wt / rel
         if not search.strip():
+            if f.exists() and f.read_text(encoding="utf-8").strip():
+                # never replace a whole existing file: that's how a slip wipes out the app
+                errors.append(f"{rel}: an empty SEARCH would overwrite the whole existing file. Copy the exact lines you "
+                              f"want to change into SEARCH instead")
+                continue
             f.parent.mkdir(parents=True, exist_ok=True)
-            f.write_text(replace + "\n", encoding="utf-8")
+            f.write_text(replace + "\n", encoding="utf-8", newline="\n")
         else:
             cur = f.read_text(encoding="utf-8") if f.exists() else ""
             if cur.count(search) != 1:
                 errors.append(f"{rel}: SEARCH text found {cur.count(search)} times (must be exactly once)")
                 continue
-            f.write_text(cur.replace(search, replace), encoding="utf-8")
+            f.write_text(cur.replace(search, replace), encoding="utf-8", newline="\n")
         if rel not in changed:
             changed.append(rel)
     if not BLOCK.findall(text):
@@ -296,6 +315,26 @@ def _checks(wt: Path, changed: list[str]) -> list[dict]:
         for c in js:
             p = subprocess.run(["node", "--check", str(wt / c)], capture_output=True, text=True)
             out.append({"name": f"{c} has no syntax errors", "ok": p.returncode == 0, "detail": p.stderr[-300:]})
+    for c in changed:  # a change that quietly deletes most of a file is almost always a mistake
+        before = _git("show", f"HEAD:{c}", cwd=wt, check=False)
+        now = (wt / c).read_text(encoding="utf-8", errors="replace") if (wt / c).exists() else ""
+        b, n = len(before.splitlines()), len(now.splitlines())
+        if b >= 40 and n < b * 0.6:
+            out.append({"name": f"{c} kept its code", "ok": False,
+                        "detail": f"shrank from {b} to {n} lines. Edit only the lines you need; never rewrite or cut a file."})
+    ui = wt / "desktop" / "ui"
+    if any(c.startswith("desktop/ui/") for c in changed) and ui.is_dir():
+        exports, missing = {}, []
+        for f in ui.glob("*.js"):
+            t = f.read_text(encoding="utf-8", errors="replace")
+            exports[f.name] = set(re.findall(r"export\s+(?:async\s+)?(?:function|const|let|class)\s+([\w$]+)", t))
+        for f in ui.glob("*.js"):
+            t = f.read_text(encoding="utf-8", errors="replace")
+            for names, src in re.findall(r"import\s*\{([^}]*)\}\s*from\s*[\"']\./([\w.]+)[\"']", t):
+                for nm in [x.strip().split(" as ")[0] for x in names.split(",") if x.strip()]:
+                    if src in exports and nm not in exports[src]:
+                        missing.append(f"{f.name} imports {nm} from {src}, which doesn't export it")
+        out.append({"name": "Screens fit together", "ok": not missing, "detail": "; ".join(missing)[:400]})
     tmp = tempfile.mkdtemp(prefix="cl_check_")
     env = {**os.environ, "CLIPPERLOCAL_DATA": tmp, "CLIPPERLOCAL_PORT": "8799"}
     proc = subprocess.Popen([sys.executable, "-m", "app.server", "--no-browser", "--no-workers"], cwd=wt, env=env,
@@ -311,8 +350,12 @@ def _checks(wt: Path, changed: list[str]) -> list[dict]:
                 r = requests.get("http://127.0.0.1:8799/api/health", timeout=1)
                 ok = r.ok
                 if ok:
-                    ui = requests.get("http://127.0.0.1:8799/", timeout=3)
-                    out.append({"name": "Screens load", "ok": ui.ok, "detail": ""})
+                    bad = []
+                    for path in ["/", "/app.js", "/core.js", "/components.js", "/style.css", "/api/status", "/api/board", "/recover"]:
+                        rr = requests.get(f"http://127.0.0.1:8799{path}", timeout=5)
+                        if not rr.ok or len(rr.content) < 20:
+                            bad.append(f"{path} -> {rr.status_code}")
+                    out.append({"name": "Screens and data load", "ok": not bad, "detail": ", ".join(bad)})
                     break
             except Exception:
                 pass
@@ -321,6 +364,13 @@ def _checks(wt: Path, changed: list[str]) -> list[dict]:
         shutil.rmtree(tmp, ignore_errors=True)
     out.insert(0, {"name": "Engine starts", "ok": ok, "detail": detail})
     return out
+
+
+def _fit(text: str, limit: int = 60000) -> str:
+    if len(text) <= limit:
+        return text
+    return (text[:limit] + f"\n... [file continues: {len(text) - limit} more characters not shown. Only edit lines you can "
+            "see above, with SEARCH/REPLACE. Never rewrite this file.]")
 
 
 def build(cid: int, concept: int | None = None):
@@ -345,11 +395,16 @@ def build(cid: int, concept: int | None = None):
             _set(cid, status="failed")
             return
         _say("coder", "Building it on a copy of the app. Nothing changes for you until you press Apply.")
-        files = {f: read_file(f, wt) for f in ch["plan"].get("files", [])}
+        files = {}
+        for f in ch["plan"].get("files", []):
+            try:
+                files[f] = read_file(f, wt)
+            except Exception:
+                files[f] = "(new file)"
         design = concept_html(cid, concept) if concept is not None else ""
         prompt = (f"Request: {ch['request']}\nPlan: {json.dumps(ch['plan'])}\n"
                   + (f"\nApproved design (match it):\n{design[:6000]}\n" if design else "")
-                  + "".join(f"\n===== {f} =====\n{t[:14000]}\n" for f, t in files.items()))
+                  + "".join(f"\n===== {f} =====\n{_fit(t)}\n" for f, t in files.items()))
         changed, errors, checks = [], [], []
         for attempt in range(3):
             try:
@@ -366,7 +421,7 @@ def build(cid: int, concept: int | None = None):
                 break
             prompt += ("\n\nYour last edits had problems. Fix them with new edit blocks against the CURRENT files:\n"
                        + "\n".join(errors + [f"{c['name']}: {c['detail']}" for c in bad])
-                       + "".join(f"\n===== {f} (current) =====\n{read_file(f, wt)[:14000]}\n" for f in changed))
+                       + "".join(f"\n===== {f} (current) =====\n{_fit(read_file(f, wt))}\n" for f in changed))
             _say("coder", f"First try had problems ({len(errors) + len(bad)}). Fixing them.")
         if not changed:
             _say("coder", "I couldn't produce a working change. " + "; ".join(errors)[:300])
@@ -385,11 +440,15 @@ def build(cid: int, concept: int | None = None):
             checks.append({"name": "Designer review", "ok": bool(rv.get("ok", True)), "detail": rv.get("note", "")})
         except Exception:
             pass
-        all_ok = all(c["ok"] for c in checks)
-        _set(cid, status="review", files=stats, checks=checks)
-        _say("planner", ("Done and checked. " if all_ok else "Done, but some checks failed. ")
-             + "Press Preview to try the changed app live next to this one, then Apply (or Discard).",
-             {"change": cid, "review": True})
+        hard = [c for c in checks if not c["ok"] and c["name"] != "Designer review"]
+        _set(cid, status="review" if not hard else "failed", files=stats, checks=checks)
+        if hard:
+            _say("planner", "The change didn't pass the safety checks, so it can't be applied: "
+                 + "; ".join(f"{c['name']} ({c['detail'][:80]})" for c in hard)[:400]
+                 + ". Your app is untouched. Ask again with more detail, or try a smaller change.", {"change": cid})
+            return
+        _say("planner", "Done and every check passed. Press Preview to try the changed app live next to this one, "
+             "then Apply (or Discard).", {"change": cid, "review": True})
 
 
 # ------------------------------------------------------------------ repo, saving, live preview
@@ -484,7 +543,10 @@ def apply(cid: int) -> dict:
     branch = ch["branch"]
     if _preview.get("cid") == cid:
         preview_stop()
+    if any(not c.get("ok") and c.get("name") != "Designer review" for c in (ch.get("checks") or [])):
+        return {"error": "This change failed its safety checks, so it can't be applied."}
     save_local(f"Saved local edits before applying change #{cid}")
+    before = _git("rev-parse", "HEAD").strip()
     try:
         _git("merge", "--no-edit", "--no-ff", branch, "-m", f"Apply change #{cid}: {ch['request'][:60]}")
     except RuntimeError as e:
@@ -493,6 +555,8 @@ def apply(cid: int) -> dict:
     sha = _git("rev-parse", "HEAD").strip()
     _git("worktree", "remove", "--force", str(WT_DIR / branch), check=False)
     _set(cid, status="applied", commit_sha=sha)
+    from . import recovery
+    recovery.mark_pending(cid, before, sha)
     what = _what_changed("HEAD^1 HEAD")
     brain.append("Past changes", f"#{cid} {ch['request']} ({time.strftime('%d %b')}) [applied] files: {', '.join(what['files'])}",
                  "coding", "Coder", "coding")

@@ -403,6 +403,97 @@ fn poll_engine(app: tauri::AppHandle) {
 
 use tauri::Emitter;
 
+// ------------------------------------------------------------------ safety watchdog
+// The coding crew can change the engine and the screens, but not this program. If the engine dies right after a
+// change was applied, this reverts the change with git and starts the engine again. If the engine runs but the
+// screens never confirm they loaded, it opens the recovery page.
+fn git_cmd(root: &Path) -> Command {
+    let bundled = root.join("tools").join("git").join("cmd").join("git.exe");
+    let mut c = Command::new(if bundled.exists() { bundled.into_os_string() } else { "git".into() });
+    c.current_dir(root)
+        .args(["-c", "user.name=ClipperLocal safety", "-c", "user.email=safety@clipperlocal.local"]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        c.creation_flags(0x0800_0000);
+    }
+    c
+}
+
+fn roll_back(root: &Path, marker: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(marker) else { return false };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return false };
+    let after = v.get("after").and_then(|x| x.as_str()).unwrap_or("");
+    let before = v.get("before").and_then(|x| x.as_str()).unwrap_or("");
+    if after.is_empty() || before.is_empty() {
+        return false;
+    }
+    let reverted = git_cmd(root).args(["revert", "--no-edit", "-m", "1", after]).status().map(|s| s.success()).unwrap_or(false);
+    let ok = reverted || {
+        let _ = git_cmd(root).args(["revert", "--abort"]).status();
+        git_cmd(root).args(["reset", "--hard", before]).status().map(|s| s.success()).unwrap_or(false)
+    };
+    if ok {
+        let _ = fs::write(root.join("data").join("rollback.json"), &text);
+        let _ = fs::remove_file(marker);
+    }
+    ok
+}
+
+fn watchdog(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        let state = app.state::<AppState>();
+        let Some(root) = state.root.clone() else { return };
+        let marker = root.join("data").join("pending_change.json");
+        let (mut crashes, mut down_for, mut sent_to_recover) = (0u32, 0u32, None::<std::time::SystemTime>);
+        loop {
+            std::thread::sleep(Duration::from_secs(2));
+            // 1. did the engine we started stop?
+            let died = {
+                let Ok(mut g) = state.engine.lock() else { continue };
+                match g.as_mut().map(|c| c.try_wait()) {
+                    Some(Ok(Some(_))) => {
+                        *g = None;
+                        true
+                    }
+                    _ => false,
+                }
+            };
+            let up = port_open(ENGINE_PORT);
+            down_for = if up { 0 } else { down_for + 1 };
+            if died || down_for >= 5 {
+                if marker.exists() {
+                    roll_back(&root, &marker); // the last change broke the engine: undo it
+                } else {
+                    crashes += 1;
+                }
+                if crashes <= 5 && !port_open(ENGINE_PORT) {
+                    if let Some(c) = start_engine(&root) {
+                        if let Ok(mut g) = state.engine.lock() {
+                            *g = Some(c);
+                        }
+                    }
+                }
+                down_for = 0;
+                continue;
+            }
+            // 2. engine is up but the screens never confirmed after a change: show the recovery page
+            if up && marker.exists() {
+                let made = fs::metadata(&marker).and_then(|m| m.modified()).ok();
+                let old = made.and_then(|t| t.elapsed().ok()).map(|d| d.as_secs() > 150).unwrap_or(false);
+                if old && sent_to_recover != made {
+                    sent_to_recover = made;
+                    if let Some(w) = app.get_webview_window("main") {
+                        if let Ok(url) = format!("http://127.0.0.1:{ENGINE_PORT}/recover").parse() {
+                            let _ = w.navigate(url);
+                        }
+                    }
+                }
+            }
+        }
+    });
+}
+
 fn main() {
     let root = find_root();
     let child = root.as_deref().and_then(start_engine);
@@ -426,6 +517,8 @@ fn main() {
         ])
         .setup(|app| {
             poll_engine(app.handle().clone());
+            watchdog(app.handle().clone());
+            let safe_mode = std::env::args().any(|a| a == "--recover");
             // Show the screens from the engine (read from disk), so changes the coding crew applies
             // appear without rebuilding the app. Until the engine answers, the built-in copy shows a loading state.
             let h = app.handle().clone();
@@ -433,7 +526,8 @@ fn main() {
                 for _ in 0..240 {
                     if port_open(ENGINE_PORT) && engine_get("/api/health").is_some() {
                         if let Some(w) = h.get_webview_window("main") {
-                            if let Ok(url) = format!("http://127.0.0.1:{ENGINE_PORT}/").parse() {
+                            let page = if safe_mode { "recover" } else { "" };
+                            if let Ok(url) = format!("http://127.0.0.1:{ENGINE_PORT}/{page}").parse() {
                                 let _ = w.navigate(url);
                             }
                         }

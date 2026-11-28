@@ -1,5 +1,5 @@
 // ClipperLocal app shell: sidebar, router, engine boot, live refresh.
-import { $, API, ICON, api, esc, setAccent, state } from "./core.js";
+import { $, API, ICON, api, esc, post, setAccent, state, toast } from "./core.js";
 import * as W from "./pages_work.js";
 import * as L from "./pages_live.js";
 import * as G from "./pages_grow.js";
@@ -53,6 +53,26 @@ async function loadStatus() {
   renderNav((location.hash.replace(/^#\/?/, "").split("?")[0]) || "agent");
 }
 
+// A newer version on GitHub: show it in the sidebar; one click downloads the new installer.
+async function checkUpdate() {
+  try {
+    const u = await api("/api/update");
+    if (!u || !u.newer) return;
+    const b = document.createElement("button");
+    b.className = "btn pri";
+    b.style.cssText = "margin:10px 12px 0;width:calc(100% - 24px)";
+    b.textContent = `Update to ${u.latest}`;
+    b.title = "Downloads the new installer. Run it: your clips, accounts and settings are kept.";
+    b.onclick = async () => {
+      const url = u.installer || u.page;
+      const T = window.__TAURI__ && window.__TAURI__.core;
+      try { if (T) await T.invoke("open_external", { url }); else window.open(url, "_blank"); } catch (e) { window.open(url, "_blank"); }
+      toast("Downloading the new installer. Open it when it finishes: your data is kept.");
+    };
+    $("#sys").after(b);
+  } catch (e) {}
+}
+
 async function boot() {
   const t0 = Date.now();
   for (;;) {
@@ -67,6 +87,11 @@ async function boot() {
     await new Promise((r) => setTimeout(r, 700));
   }
   $("#boot").classList.add("hidden");
+  checkUpdate();
+  // tell the safety net the screens work (accepts a just-applied change); show it if a broken change was undone
+  post("/api/recovery/ok").then((r) => {
+    if (r && r.rolled_back) toast(`Change #${r.rolled_back.cid} broke the app, so it was undone automatically. Everything is back as before.`);
+  }).catch(() => {});
   if (state.status.preview) {
     const b = document.createElement("div");
     b.textContent = "PREVIEW of a coding crew change · nothing here is saved";

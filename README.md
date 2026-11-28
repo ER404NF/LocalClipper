@@ -40,7 +40,8 @@ the request to the coding crew.
 ## 1. Install (Windows, one time)
 Needs about 40 GB free disk (most of it is the two AI models) and ideally an NVIDIA GPU with 8 GB+.
 
-1. Run **`ClipperLocal-Setup.exe`**. If Windows says *"Windows protected your PC"*, click **More info → Run anyway**
+1. Download **`ClipperLocal-Setup.exe`** from the latest release:
+   **https://github.com/ER404NF/LocalClipper/releases/latest** (under *Assets*), and run it. No need to clone or pull anything. If Windows says *"Windows protected your PC"*, click **More info → Run anyway**
    (the installer isn't code-signed, that's the only reason for the warning).
 2. Click through. The installer sets up everything by itself: Python, video tools (ffmpeg), phone tools (adb), Git,
    the Ollama AI engine, WebView2 and the AI models. No Rust, no C++ tools, no winget, no command windows.
@@ -49,7 +50,8 @@ Needs about 40 GB free disk (most of it is the two AI models) and ideally an NVI
    **If it stops** (internet drop, PC restart), just run the installer again: it skips what's done and resumes downloads.
 4. Open **ClipperLocal** from the Desktop icon.
 
-To update or repair later: run the newest `ClipperLocal-Setup.exe` again (Start menu → *Repair or update ClipperLocal*).
+**Updates:** when a newer release is out, the app shows an **Update to x.y.z** button in the sidebar. It downloads the new
+installer; run it. To repair a broken app: run the installer again (Start menu → *Repair or update ClipperLocal*).
 Your clips, logins, settings and the team's brain are kept. Installed to `%LOCALAPPDATA%\ClipperLocal`.
 
 **AI models** (picked automatically for the PC; change them on the *AI models* page):
@@ -58,7 +60,13 @@ Your clips, logins, settings and the team's brain are kept. Installed to `%LOCAL
 | Agent + Clipper A/B | `qwen3.5:9b` | sees screenshots, uses tools, fits fully in an 8 GB GPU, two agents at once |
 | Planner, Coder, Designer | `qwen3-coder:30b` | coding specialist; only ~3B of its 30B is active per word, so it runs from GPU + 32 GB RAM. Loads only when the coding crew works |
 
-Mac/Linux developers: `./setup.sh` still works. To build the Windows installers from Linux: `installer/build_installer.sh`.
+## Publishing a new version (for the developer)
+1. Change the code, and set the new number in `app/version.py` (e.g. `VERSION = "0.5.1"`).
+2. Commit and push, then tag it: `git tag v0.5.1` and `git push origin v0.5.1`.
+3. GitHub Actions (`.github/workflows/release.yml`) builds `ClipperLocal-Setup.exe` and `ItalyBox-Setup.exe` (~10 min)
+   and publishes them as the latest release. The app on your brother's PC then offers the update.
+
+Mac/Linux developers: `./setup.sh` still works. To build the Windows installers locally on Linux: `installer/build_installer.sh`.
 
 ## 2. First-time setup in the app
 1. **Settings → Italy box**: paste the address that `ItalyBox-Setup.exe` showed on the Turin laptop and press *Check* (see `italy-box/README.md`).
@@ -93,8 +101,17 @@ it found the answer in, like `app/crew.py:97`. If the code can't do it, it says 
 1. Describe the change in **Coding crew**. The Planner plans it; for screen changes the Designer shows concepts to pick from.
 2. The Coder builds it on a **separate copy** of the app and runs checks. Your app keeps running normally.
 3. Press **Preview live**: the changed app opens inside the review window (with a copy of today's data) so you can click around.
-4. Press **Apply & save**: the change is saved as a new version. Screen-only changes appear instantly;
+4. Press **Apply & save** (only possible when every safety check passed): the change is saved as a new version. Screen-only changes appear instantly;
    engine changes restart the engine by itself (~5 seconds). **Undo** puts the old version back the same way.
+
+### If a change breaks the app
+The coding crew can't break the safety net: it may only edit `app/` and `desktop/ui/`, can never rewrite or cut a whole
+file, can't touch the undo/recovery code, and a change that fails any check can't be applied.
+If an applied change still breaks something:
+- **The engine won't start:** ClipperLocal.exe notices, undoes the change by itself and starts again.
+- **The screens are broken:** after ~2 minutes the app opens the **Recovery** page. You can also open it any time from
+  the Start menu → *ClipperLocal (safe mode)*. Press **Undo last change**.
+- **Still broken:** run the installer again. It restores the original app files and keeps your data.
 
 ## Safety rules built in
 - No posting if the Italy box is offline or the traffic isn't coming out in Italy.

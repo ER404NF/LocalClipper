@@ -193,6 +193,30 @@ def step_git():
     say("  Git: ready")
 
 
+def step_node():
+    """node.exe lets the coding crew check screen code for mistakes before a change can be applied."""
+    local = TOOLS / "node" / "node.exe"
+    if _have("node", local):
+        return say("  Node (checks the coding crew's screen code): already installed")
+    if not WINDOWS:
+        return say("  Node: skipped (install nodejs for screen-code checks)")
+    say("  Node (checks the coding crew's screen code): downloading")
+    try:
+        rel = next(r for r in requests.get("https://nodejs.org/dist/index.json", headers=UA, timeout=30).json() if r.get("lts"))
+        v = rel["version"]
+        z = DL / "node.zip"
+        download(f"https://nodejs.org/dist/{v}/node-{v}-win-x64.zip", z, "Node")
+        tmp = TOOLS / "node.tmp"
+        unzip_into(z, tmp)
+        (TOOLS / "node").mkdir(parents=True, exist_ok=True)
+        shutil.move(str(tmp / "node.exe"), str(local))
+        shutil.rmtree(tmp, ignore_errors=True)
+        z.unlink(missing_ok=True)
+        say("  Node: ready")
+    except Exception as e:  # not fatal: the other checks and the auto-undo still protect the app
+        say(f"  Node: skipped ({str(e)[:100]})")
+
+
 def _ollama_found() -> str | None:
     from app import winenv
     return winenv.ollama_exe()
@@ -380,7 +404,7 @@ def step_check():
     say("  Everything is in place.")
 
 
-STEPS = [("App window (WebView2)", step_webview2), ("Video tools", step_ffmpeg), ("Phone tools", step_adb), ("Git", step_git), ("AI engine", step_ollama),
+STEPS = [("App window (WebView2)", step_webview2), ("Video tools", step_ffmpeg), ("Phone tools", step_adb), ("Git", step_git), ("Code checker", step_node), ("AI engine", step_ollama),
          ("Settings", step_config), ("App code", step_repo), ("AI models", step_models), ("Captions", step_whisper),
          ("Final check", step_check)]
 

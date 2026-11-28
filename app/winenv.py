@@ -25,7 +25,7 @@ for stream in (sys.stdout, sys.stderr):
         pass
 
 # --- bundled tools on PATH ----------------------------------------------------------
-_TOOL_DIRS = [TOOLS / "ffmpeg" / "bin", TOOLS / "platform-tools", TOOLS / "git" / "cmd", TOOLS / "ollama", TOOLS]
+_TOOL_DIRS = [TOOLS / "ffmpeg" / "bin", TOOLS / "platform-tools", TOOLS / "git" / "cmd", TOOLS / "node", TOOLS / "ollama", TOOLS]
 if WINDOWS:
     _TOOL_DIRS.append(Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama")
 _extra = [str(d) for d in _TOOL_DIRS if d.is_dir()]
